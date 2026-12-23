@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { persistAndNotifyLead } from "./lead-delivery";
+import { sendLeadsToCrm } from "./crm-sync";
 import type { TablesInsert } from "@/integrations/supabase/types";
 
 /**
@@ -57,6 +58,25 @@ async function recordEmailStatus(id: string, status: "sent" | "failed" | "suppre
   if (error) console.error("[leads] Failed to record email status", error.code);
 }
 
+/** Copy leads to the admin-only page in the FIT CRM. Never throws. */
+async function syncToCrm() {
+  await sendLeadsToCrm({
+    secret: process.env["FBT_LEADS_SECRET"],
+    loadLeads: async () => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data, error } = await supabaseAdmin
+        .from("leads")
+        .select(
+          "id, created_at, form_type, name, athlete_name, phone, email, service_interest, training_for, primary_goal, preferred_contact, message",
+        )
+        .order("created_at", { ascending: false })
+        .limit(50);
+      if (error) throw new Error(error.code);
+      return data;
+    },
+  });
+}
+
 const SERVICE_LABELS: Record<string, string> = {
   "personal-training": "Personal Training",
   "post-rehab": "Post-Rehab Training",
@@ -90,7 +110,7 @@ export const submitContactLead = createServerFn({ method: "POST" })
     ];
     if (data.message) fields.push({ label: "Additional info", value: data.message });
 
-    return persistAndNotifyLead({
+    const result = await persistAndNotifyLead({
       save: () => saveLead({
         form_type: "contact", name: data.name, phone: data.phone, email: data.email,
         service_interest: data.serviceInterest, training_for: data.trainingFor,
@@ -107,6 +127,8 @@ export const submitContactLead = createServerFn({ method: "POST" })
       }),
       recordStatus: recordEmailStatus,
     });
+    await syncToCrm();
+    return result;
   });
 
 const athleteSchema = z.object({
@@ -128,7 +150,7 @@ export const submitAthleteInquiry = createServerFn({ method: "POST" })
     if (data.email) fields.push({ label: "Email", value: data.email });
     if (data.message) fields.push({ label: "Message", value: data.message });
 
-    return persistAndNotifyLead({
+    const result = await persistAndNotifyLead({
       save: () => saveLead({
         form_type: "athlete", name: data.guardianName, guardian_name: data.guardianName,
         athlete_name: data.athleteName, phone: data.phone, email: data.email || null,
@@ -144,4 +166,6 @@ export const submitAthleteInquiry = createServerFn({ method: "POST" })
       }),
       recordStatus: recordEmailStatus,
     });
+    await syncToCrm();
+    return result;
   });
